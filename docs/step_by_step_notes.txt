@@ -1,0 +1,14 @@
+Step-by-Step Technical Workflow
+
+1. Define the selected website sample by reading up to five domains from the practice CSV file.
+2. Configure the assessment with a fixed HTTPS port, timeout, five-domain limit, and five-second wait.
+3. Print the selected website sample in dry-run mode before making connections.
+4. Start the TLS deployment assessment only when the --run command is used.
+5. Resolve each website name to an IP address and establish a normal HTTPS connection on port 443.
+6. Record true when TLS 1.2 or TLS 1.3 completes a normal secure connection, or null and an error message when the result cannot be confirmed.
+7. Record the TLS version and cipher selected by the normal HTTPS connection.
+8. Validate the certificate, website name, and trust chain using the default secure connection settings.
+9. Send one simple HTTPS HEAD request to / to record a redirect and the HSTS header.
+10. Export one raw JSON result for each website, including settings, observations, and any errors.
+11. Save raw results before adding any later classification or analysis.
+12. After the raw JSON files are created, create a summary CSV so the pilot results can be checked in one table.
