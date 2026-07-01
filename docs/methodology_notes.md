@@ -1,3 +1,5 @@
 The project uses the Tranco top 1M list as the domain source.
 A small reproducible sample is generated using a fixed random seed.
 The scanner then performs normal TLS handshakes and records externally visible TLS configuration.
+
+To move from recording a single default connection to studying TLS negotiation behaviour, the scanner also opens separate, fresh TCP/TLS connections per domain using restricted client profiles (for example, offering only TLS 1.3, or only TLS 1.2). Each profile is a controlled client-side TLS offer, not a different server or a different domain. For each profile the scanner records what TLS version range was offered, whether the connection succeeded, what version and cipher suite the server actually negotiated, and whether the certificate and hostname validated, independently of the normal baseline connection. This lets the project observe whether a server's negotiated result changes depending on what the client is willing to offer, rather than only observing what the server prefers when given full freedom.

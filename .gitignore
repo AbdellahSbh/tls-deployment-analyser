@@ -4,3 +4,5 @@ __pycache__/
 venv/
 
 data/tranco/
+data/raw_results/
+data/processed_results/
