@@ -1,4 +1,4 @@
-# this file is step 3 of my pipeline, the judging step
+# this file is step 3 of my pipeline
 # it reads the summary csvs from analyse_results.py and gives each row careful labels
 # aligned / partly_aligned / not_aligned / unknown, based on my rules
 # important: unknown means "could not confirm", it never means the website failed a rule
@@ -138,7 +138,7 @@ def classify_cipher(cipher_name):
     if "CHACHA20" in cipher_name and "POLY1305" in cipher_name:  # also modern recommended
         return "aligned"
 
-    return "unknown"  # a recipe my small rule doesnt know, dont guess
+    return "unknown"  # a cipher my rules dont cover, dont guess
 
 
 # judge the certificate/hostname validation result, shared between domain-level and profile-level
@@ -146,10 +146,10 @@ def classify_certificate(certificate_validated, hostname_validated):
     if certificate_validated is None or hostname_validated is None:  # could not check
         return "unknown"
 
-    if certificate_validated is False or hostname_validated is False:  # one of the id checks really failed
+    if certificate_validated is False or hostname_validated is False:  # cert or hostname check really failed
         return "not_aligned"
 
-    if certificate_validated is True and hostname_validated is True:  # both id checks passed
+    if certificate_validated is True and hostname_validated is True:  # both checks passed
         return "aligned"
 
     return "unknown"
@@ -191,7 +191,7 @@ def classify_overall(status, tls_status, cipher_status, certificate_status, hsts
     if "not_aligned" in statuses:  # one clear fail = overall fail
         return "not_aligned"
 
-    if "unknown" in statuses:  # something missing = dont pretend we know
+    if "unknown" in statuses:  # something missing = overall stays unknown
         return "unknown"
 
     if "partly_aligned" in statuses:  # nothing failed but something is not perfect

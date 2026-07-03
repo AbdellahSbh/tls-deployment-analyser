@@ -4,7 +4,7 @@
 
 
 # turn the certificate's subject/issuer into one readable string
-# python gives me the names as weird nested tuples like ((("commonName", "avg.com"),),)
+# python gives the names as nested tuples like ((("commonName", "avg.com"),),)
 # so i flatten them into normal text like "commonName=avg.com"
 def format_certificate_name(certificate_name):
     name_parts = []
@@ -17,14 +17,14 @@ def format_certificate_name(certificate_name):
 
 
 # grab the certificate details from an already-open tls connection
-# the certificate is the website's id card, who it is, who signed it, and when it expires
+# reads who the certificate belongs to, who signed it, and the validity dates
 def get_certificate_observation(tls_socket):
-    certificate = tls_socket.getpeercert()  # the id card the server showed me
+    certificate = tls_socket.getpeercert()  # the certificate the server sent during the handshake
     observation = {
-        "subject": format_certificate_name(certificate.get("subject", ())),  # who the card says they are
-        "issuer": format_certificate_name(certificate.get("issuer", ())),  # who signed the card, should be a real CA not my antivirus
-        "not_before": certificate.get("notBefore", ""),  # card valid from this date
-        "not_after": certificate.get("notAfter", ""),  # card expires on this date
+        "subject": format_certificate_name(certificate.get("subject", ())),  # who the certificate belongs to
+        "issuer": format_certificate_name(certificate.get("issuer", ())),  # who signed it, if this says avast the antivirus intercepted the scan
+        "not_before": certificate.get("notBefore", ""),  # valid from this date
+        "not_after": certificate.get("notAfter", ""),  # expires on this date
     }
 
     return observation

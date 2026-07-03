@@ -135,7 +135,7 @@ def combine_errors(errors):
 # build one summary row for the domain's normal baseline connection
 # this row goes into the {run_id}_summary.csv file, one row per domain
 def create_summary_row(result):
-    # pull out each section of the evidence bag, .get with default so a missing section doesnt crash
+    # pull out each section of the json, .get with default so a missing section doesnt crash
     connection = result.get("connection_observation", {})
     tls = result.get("tls_observation", {})
     certificate = result.get("certificate_observation", {})
@@ -226,7 +226,7 @@ def main():
     summary_rows = []
     profile_rows = []
 
-    # go through every evidence bag and build both kinds of rows in one pass
+    # go through every json file and build both kinds of rows in one pass
     for file_name in json_file_names:
         file_path = os.path.join(run_folder, file_name)
         result = read_raw_result(file_path)

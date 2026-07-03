@@ -27,7 +27,7 @@ def get_next_run_id(raw_results_folder):
     for folder_name in os.listdir(raw_results_folder):
         folder_path = os.path.join(raw_results_folder, folder_name)
 
-        if os.path.isdir(folder_path) and folder_name.startswith("pilot_run_"):  # only look at my run folders
+        if os.path.isdir(folder_path) and folder_name.startswith("pilot_run_"):  # only look at run folders
             run_number_text = folder_name.replace("pilot_run_", "")  # keep just the number part
 
             if run_number_text.isdigit():  # skip weird folder names that are not numbers
@@ -40,7 +40,6 @@ def get_next_run_id(raw_results_folder):
 
 
 # save the settings used for this whole run so every domain's json can point back to it
-# like a label on the evidence box saying when and how this experiment was done
 def create_run_information(run_id, settings, scanner_started_at_utc):
     run_information = {
         "run_id": run_id,
@@ -48,9 +47,9 @@ def create_run_information(run_id, settings, scanner_started_at_utc):
         "pilot_limit": settings["pilot_limit"],
         "wait_seconds_between_domains": settings["wait_seconds"],
         "scanner_started_at_utc": scanner_started_at_utc,
-        # record which "instrument" took the measurement, results can differ between
-        # python/openssl versions (like newer openssl refusing to even offer tls 1.0/1.1)
-        # so future me can tell if a change came from the websites or from my own machine
+        # record the python and openssl versions used for this run, results can differ
+        # between versions (like newer openssl refusing to even offer tls 1.0/1.1)
+        # so i can tell later if a change came from the website or from my own machine
         "python_version": sys.version.split(" ")[0],  # just the number like 3.9.12, not the long build text
         "openssl_version": ssl.OPENSSL_VERSION,  # like OpenSSL 1.1.1w 11 Sep 2023
     }
@@ -92,7 +91,7 @@ def print_scan_plan(domains):
         print("Would scan: {}".format(domain))
 
 
-# build one empty evidence bag with every section ready to be filled in
+# create the empty result dict with every section ready to be filled in
 # every website result has the exact same shape, makes the csv step much easier later
 def create_empty_result(domain, settings, run_information):
     result = {
@@ -209,7 +208,7 @@ def save_unknown_tls_version_checks(result, error_message):
     result["tls_observation"]["tls_1_3_error"] = error_message
 
 
-# the main per-domain function, this is the whole checkup for one website
+# the main per-domain function, runs all the checks for one website
 # step 1: dns lookup, step 2: normal baseline connection + cert + hsts,
 # step 3: the two forced version checks, step 4: all the client profiles
 # the result dict built here is what run_pilot_scan hands to export_raw_result to save as json
@@ -306,7 +305,7 @@ def run_tls_deployment_assessment(domain, settings, run_information):
     return result
 
 
-# save the result dictionary as one json file, this is our raw evidence for this domain
+# save the result dictionary as one json file, the raw result for this domain
 # it goes into run_folder, like data/raw_results/pilot_run_006/avg_com.json
 def export_raw_result(domain, result, run_folder):
     file_name = domain.replace(".", "_") + ".json"  # avg.com becomes avg_com.json
@@ -324,8 +323,8 @@ def run_pilot_scan(domains, settings, run_information, run_folder):
         domain = domains[domain_number]
         print("Assessing: {}".format(domain))
 
-        result = run_tls_deployment_assessment(domain, settings, run_information)  # the full checkup for this one website
-        file_path = export_raw_result(domain, result, run_folder)  # save the evidence bag right away
+        result = run_tls_deployment_assessment(domain, settings, run_information)  # all the checks for this one website
+        file_path = export_raw_result(domain, result, run_folder)  # save the json right away
         print("Saved raw result: {}".format(file_path))
 
         is_last_domain = domain_number == len(domains) - 1

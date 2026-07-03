@@ -1,7 +1,7 @@
-# this file checks if my scanner gives the same answers when i repeat the same scan
+# this file checks if the scanner gives the same results when the same scan is repeated
 # it compares the profile summary csv of two runs, row by row (same domain + same profile)
-# if the results match across runs on different days, my method is stable and i can
-# defend expanding to the bigger sample, if they don't match i need to know why
+# if the results match across runs on different days the method is stable and expanding
+# to the bigger sample can be justified, if they don't match i need to know why
 # usage: python compare_runs.py pilot_run_009 pilot_run_011
 import csv
 import os
@@ -11,7 +11,7 @@ import sys
 PROCESSED_RESULTS_FOLDER = "data/processed_results"
 
 # the fields that describe the negotiation outcome, these are the ones that should
-# stay the same between runs if the website and my instrument didn't change
+# stay the same between runs if the website and the local setup didn't change
 FIELDS_TO_COMPARE = [
     "connection_status",
     "negotiated_tls_version",
