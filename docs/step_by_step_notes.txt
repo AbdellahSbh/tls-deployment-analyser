@@ -12,7 +12,8 @@ Step-by-Step Technical Workflow
 10. Export one raw JSON result for each website, including settings, observations, and any errors.
 11. Save raw results before adding any later classification or analysis.
 12. After the raw JSON files are created, create a summary CSV so the pilot results can be checked in one table.
-13. For each domain that resolves and completes the normal baseline connection, open extra fresh TCP/TLS connections using restricted client profiles (default_client, tls_1_3_only, tls_1_2_only).
+13. For each domain that resolves and completes the normal baseline connection, open extra fresh TCP/TLS connections using restricted client profiles (default_client, tls_1_3_only, tls_1_2_only, tls_1_2_aes_gcm, tls_1_2_chacha20, tls_1_1_only, tls_1_0_only).
+13b. The legacy profiles (tls_1_1_only, tls_1_0_only) are the downgrade check: if a server accepts a client that only offers an outdated version, that acceptance is recorded as evidence the server still allows legacy TLS (RFC 8996 deprecates TLS 1.0 and 1.1). If the local OpenSSL cannot even offer the old version, the profile is recorded as not_testable_locally instead of blaming the website.
 14. For each client profile, force the offered TLS minimum and maximum version before connecting, then record what was offered, whether the connection succeeded, what version and cipher were actually negotiated, and any certificate/hostname validation result.
 15. If a client profile fails, record the specific error type and message for that profile only. Do not let one failed profile affect the other profiles or the domain's other observations.
 16. Store every profile result in a client_profile_observations list inside the same raw JSON file, alongside the existing baseline observations.

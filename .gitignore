@@ -6,3 +6,4 @@ venv/
 data/tranco/
 data/raw_results/
 data/processed_results/
+.pytest_cache/

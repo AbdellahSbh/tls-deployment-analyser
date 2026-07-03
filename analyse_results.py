@@ -1,11 +1,16 @@
+# this file is step 2 of my pipeline, it reads the raw json evidence of one run
+# and flattens it into csv tables i can open in excel / power bi
+# it makes two csvs: one row per domain (the baseline) and one row per domain+profile
+# usage: python analyse_results.py pilot_run_001
 import csv
 import json
 import os
 import sys
 
 
-RAW_RESULTS_FOLDER = "data/raw_results"
-PROCESSED_RESULTS_FOLDER = "data/processed_results"
+RAW_RESULTS_FOLDER = "data/raw_results"  # where the pilot_run folders with the json files are
+PROCESSED_RESULTS_FOLDER = "data/processed_results"  # where my csv tables get written
+
 # columns for the old one-row-per-domain summary (the normal baseline connection)
 SUMMARY_COLUMNS = [
     "domain",
@@ -26,6 +31,7 @@ SUMMARY_COLUMNS = [
 ]
 
 # columns for the new one-row-per-domain-per-profile summary
+# this is the main table for the negotiation analysis, offered vs negotiated side by side
 PROFILE_SUMMARY_COLUMNS = [
     "domain",
     "profile_name",
@@ -45,26 +51,26 @@ PROFILE_SUMMARY_COLUMNS = [
 ]
 
 
-# list every raw json file inside one run's folder, sorted so the order is predictable
+# list every raw json file inside one run's folder, sorted so the order is always the same
 def get_json_file_names(folder_name):
     json_file_names = []
 
     for file_name in os.listdir(folder_name):
-        if file_name.endswith(".json"):
+        if file_name.endswith(".json"):  # only the evidence files, ignore anything else
             json_file_names.append(file_name)
 
-    json_file_names.sort()
+    json_file_names.sort()  # sorted so the csv rows come out in the same order every time
     return json_file_names
 
 
-# read the run id from the command line, e.g. "python analyse_results.py pilot_run_001"
+# read the run id from the command line, like "python analyse_results.py pilot_run_001"
 def get_run_id():
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 2:  # user forgot the run id or typed too much
         print("Use: python analyse_results.py pilot_run_001")
         return ""
 
     run_id = sys.argv[1]
-    run_number_text = run_id.replace("pilot_run_", "")
+    run_number_text = run_id.replace("pilot_run_", "")  # keep just the number part to check it
 
     if not run_id.startswith("pilot_run_") or not run_number_text.isdigit():
         print("Run ID must look like pilot_run_001.")
@@ -98,7 +104,8 @@ def read_raw_result(file_path):
     return result
 
 
-# turn python's True/False/None into text so the csv is readable, null means "couldn't confirm"
+# turn python's True/False/None into text so the csv is readable
+# null in the csv means "could not confirm", important that it doesnt look like false
 def make_csv_value(value):
     if value is True:
         return "true"
@@ -109,10 +116,11 @@ def make_csv_value(value):
     if value is None:
         return "null"
 
-    return value
+    return value  # anything else (text, numbers) passes through untouched
 
 
 # squash the errors list into two simple text columns instead of a nested list
+# csv cells cant hold lists, so i join everything with a | separator
 def combine_errors(errors):
     error_types = []
     error_messages = []
@@ -127,6 +135,7 @@ def combine_errors(errors):
 # build one summary row for the domain's normal baseline connection
 # this row goes into the {run_id}_summary.csv file, one row per domain
 def create_summary_row(result):
+    # pull out each section of the evidence bag, .get with default so a missing section doesnt crash
     connection = result.get("connection_observation", {})
     tls = result.get("tls_observation", {})
     certificate = result.get("certificate_observation", {})
@@ -160,7 +169,7 @@ def create_summary_row(result):
 # these rows go into the {run_id}_profile_summary.csv file, one row per domain+profile combo
 def create_profile_rows(result):
     domain = result.get("domain", "")
-    profile_observations = result.get("client_profile_observations", [])
+    profile_observations = result.get("client_profile_observations", [])  # empty list for old runs or failed domains
     rows = []
 
     for profile_observation in profile_observations:
@@ -191,11 +200,11 @@ def create_profile_rows(result):
 # write any list of row dictionaries out to a csv file, columns decide the column order
 def write_summary(rows, file_path, columns):
     folder_name = os.path.dirname(file_path)
-    os.makedirs(folder_name, exist_ok=True)
+    os.makedirs(folder_name, exist_ok=True)  # create processed_results folder on first ever run
 
     with open(file_path, "w", encoding="utf-8", newline="") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=columns)
-        writer.writeheader()
+        writer.writeheader()  # first line = column names
 
         for row in rows:
             writer.writerow(row)
@@ -204,12 +213,12 @@ def write_summary(rows, file_path, columns):
 def main():
     run_id = get_run_id()
 
-    if not run_id:
+    if not run_id:  # bad or missing run id, message was already printed
         return
 
     run_folder = get_run_folder(run_id)
 
-    if not os.path.isdir(run_folder):
+    if not os.path.isdir(run_folder):  # maybe a typo or the scan was never run
         print("Run folder was not found: {}".format(run_folder))
         return
 
@@ -217,6 +226,7 @@ def main():
     summary_rows = []
     profile_rows = []
 
+    # go through every evidence bag and build both kinds of rows in one pass
     for file_name in json_file_names:
         file_path = os.path.join(run_folder, file_name)
         result = read_raw_result(file_path)
