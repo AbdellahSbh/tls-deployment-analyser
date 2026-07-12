@@ -1,9 +1,5 @@
-# this is the main scanner file
-# settings and the profile menu live in scan_settings.py
-# the client profile machinery lives in profile_checks.py
-# the certificate/hsts reading helpers live in observation_helpers.py
-# this file does: read the sample, run the baseline scan per domain, add the profile checks,
-# and save one raw json evidence file per domain into data/raw_results/pilot_run_001/ etc
+# main scanner: read the sample, assess each domain and save one raw json file per domain
+# settings, profile checks and observation helpers stay in their own modules
 import csv
 import json
 import os
@@ -14,12 +10,16 @@ import time
 from datetime import datetime, timezone
 
 from scan_settings import configure_assessment
-from observation_helpers import get_certificate_observation, get_https_observation
+from observation_helpers import (
+    create_empty_http_observation,
+    get_certificate_observation,
+    get_http_redirect_observation,
+    get_https_observation,
+)
 from profile_checks import run_client_profile_checks
 
 
-# work out the next pilot_run number so a new scan never overwrites an older one
-# it looks at the existing folders, finds the biggest number, and adds 1
+# use the next run number so an older scan is never overwritten
 def get_next_run_id(raw_results_folder):
     os.makedirs(raw_results_folder, exist_ok=True)  # make sure the results folder actually exists
     highest_run_number = 0
@@ -39,17 +39,19 @@ def get_next_run_id(raw_results_folder):
     return "pilot_run_{:03d}".format(highest_run_number + 1)  # next run is one higher, 03d gives 001 002 etc
 
 
-# save the settings used for this whole run so every domain's json can point back to it
+# record the environment and settings used for the run
 def create_run_information(run_id, settings, scanner_started_at_utc):
     run_information = {
         "run_id": run_id,
+        "result_schema_version": settings["result_schema_version"],
         "sample_file": settings["sample_file"],
         "pilot_limit": settings["pilot_limit"],
         "wait_seconds_between_domains": settings["wait_seconds"],
+        "http_port": settings["http_port"],
+        "maximum_redirects": settings["maximum_redirects"],
+        "web_request_method": settings["web_request_method"],
         "scanner_started_at_utc": scanner_started_at_utc,
-        # record the python and openssl versions used for this run, results can differ
-        # between versions (like newer openssl refusing to even offer tls 1.0/1.1)
-        # so i can tell later if a change came from the website or from my own machine
+        # python and openssl versions can change which tls offers are locally possible
         "python_version": sys.version.split(" ")[0],  # just the number like 3.9.12, not the long build text
         "openssl_version": ssl.OPENSSL_VERSION,  # like OpenSSL 1.1.1w 11 Sep 2023
     }
@@ -57,7 +59,6 @@ def create_run_information(run_id, settings, scanner_started_at_utc):
     return run_information
 
 
-# make a fresh folder for this run's raw json files
 def create_run_folder(run_id, settings):
     run_folder = os.path.join(settings["raw_results_folder"], run_id)
     os.makedirs(run_folder, exist_ok=True)
@@ -65,7 +66,7 @@ def create_run_folder(run_id, settings):
     return run_folder
 
 
-# read domain names from the sample csv and stop once we hit the pilot limit
+# read the fixed sample up to the configured limit
 def define_selected_website_sample(file_name, pilot_limit):
     domains = []
 
@@ -84,17 +85,16 @@ def define_selected_website_sample(file_name, pilot_limit):
     return domains
 
 
-# dry-run mode, just print what would be scanned without touching the network
-# this is rehearsal before a real experiment
+# dry run prints the plan without touching the network
 def print_scan_plan(domains):
     for domain in domains:
         print("Would scan: {}".format(domain))
 
 
-# create the empty result dict with every section ready to be filled in
-# every website result has the exact same shape, makes the csv step much easier later
+# every domain starts with the same result shape
 def create_empty_result(domain, settings, run_information):
     result = {
+        "result_schema_version": settings["result_schema_version"],
         "domain": domain,
         "scanned_at_utc": datetime.now(timezone.utc).isoformat(),  # exact utc time this domain was scanned
         "sample_information": {
@@ -125,11 +125,13 @@ def create_empty_result(domain, settings, run_information):
             "not_after": "",
         },
         "https_observation": {
+            "status_code": None,
             "hsts_present": None,
             "hsts_header": "",
             "redirect_observed": None,
             "redirect_location": "",
         },
+        "http_observation": create_empty_http_observation(),
         "client_profile_observations": [],  # filled in later, one entry per client profile call
         "errors": [],  # list of everything that went wrong for this domain
     }
@@ -137,7 +139,7 @@ def create_empty_result(domain, settings, run_information):
     return result
 
 
-# add one error entry instead of letting one bad domain crash the whole pilot
+# errors are evidence for one domain and must not stop the run
 def add_error(result, error_type, error_message):
     error = {
         "error_type": error_type,
@@ -147,7 +149,6 @@ def add_error(result, error_type, error_message):
     result["errors"].append(error)
 
 
-# turn the domain name into an ip address, same as a browser doing a dns lookup
 def resolve_endpoint(domain, port):
     address_records = socket.getaddrinfo(domain, port, type=socket.SOCK_STREAM)
     ip_address = address_records[0][4][0]  # just take the first address we got back
@@ -155,8 +156,7 @@ def resolve_endpoint(domain, port):
     return ip_address
 
 
-# force one exact tls version and see if the server can still complete a handshake with it
-# this is the old simple version check, the client profiles do the deeper version of this now
+# force one exact tls version and record whether the handshake completes
 def check_tls_version(domain, ip_address, settings, tls_version, version_name):
     version_result = {
         "supported": None,  # stays None if i could not find out
@@ -190,7 +190,6 @@ def check_tls_version(domain, ip_address, settings, tls_version, version_name):
     return version_result
 
 
-# copy one version check's result into the main result dictionary
 def save_tls_version_check(result, supported_key, error_key, version_result):
     result["tls_observation"][supported_key] = version_result["supported"]
     result["tls_observation"][error_key] = version_result["error_message"]
@@ -199,8 +198,7 @@ def save_tls_version_check(result, supported_key, error_key, version_result):
         add_error(result, version_result["error_type"], version_result["error_message"])
 
 
-# mark both tls version checks as unknown, used when we couldn't even reach the site normally
-# if the site is unreachable it would be unfair to test versions, so everything stays None
+# an unreachable baseline leaves both version checks unknown
 def save_unknown_tls_version_checks(result, error_message):
     result["tls_observation"]["tls_1_2_supported"] = None
     result["tls_observation"]["tls_1_3_supported"] = None
@@ -208,15 +206,11 @@ def save_unknown_tls_version_checks(result, error_message):
     result["tls_observation"]["tls_1_3_error"] = error_message
 
 
-# the main per-domain function, runs all the checks for one website
-# step 1: dns lookup, step 2: normal baseline connection + cert + hsts,
-# step 3: the two forced version checks, step 4: all the client profiles
-# the result dict built here is what run_pilot_scan hands to export_raw_result to save as json
+# one domain: dns, http redirect/hsts, baseline tls, forced versions, then client profiles
 def run_tls_deployment_assessment(domain, settings, run_information):
     result = create_empty_result(domain, settings, run_information)
 
-    # step 1: turn the name into an ip address
-    # try except so one broken domain (dns failure, timeout, etc) doesn't stop the whole 5 domain loop
+    # step 1: dns
     try:
         ip_address = resolve_endpoint(domain, settings["https_port"])
         result["connection_observation"]["ip_address"] = ip_address
@@ -226,20 +220,26 @@ def run_tls_deployment_assessment(domain, settings, run_information):
         error_message = "The website name could not be found."
         add_error(result, "domain_name_error", error_message)
         save_unknown_tls_version_checks(result, error_message)
-        return result  # no ip = nothing else can be tested, stop here for this domain
+        return result
 
-    # step 2: the normal baseline connection, default settings like a normal client
+    # step 2: independent port-80 redirect and final hsts evidence
+    http_observation = get_http_redirect_observation(domain, settings)
+    result["http_observation"] = http_observation
+
+    if http_observation["error_type"]:
+        add_error(result, http_observation["error_type"], http_observation["error_message"])
+
+    # step 3: normal tls baseline
     try:
         ssl_context = ssl.create_default_context()
 
         with socket.create_connection(
             (ip_address, settings["https_port"]), timeout=settings["timeout_seconds"]
         ) as tcp_socket:
-            with ssl_context.wrap_socket(tcp_socket, server_hostname=domain) as tls_socket:  # server_hostname = sni
-                cipher_details = tls_socket.cipher()  # (cipher name, protocol, bits)
+            with ssl_context.wrap_socket(tcp_socket, server_hostname=domain) as tls_socket:  # sni
+                cipher_details = tls_socket.cipher()
                 certificate_observation = get_certificate_observation(tls_socket)
 
-                # handshake worked, record everything the baseline connection can see
                 result["connection_observation"]["status"] = "success"
                 result["tls_observation"]["negotiated_tls_version"] = tls_socket.version()
                 result["tls_observation"]["negotiated_cipher_name"] = cipher_details[0]
@@ -251,8 +251,7 @@ def run_tls_deployment_assessment(domain, settings, run_information):
                 result["certificate_observation"]["not_before"] = certificate_observation["not_before"]
                 result["certificate_observation"]["not_after"] = certificate_observation["not_after"]
 
-                # the hsts/redirect check rides on the same open connection, own try except
-                # because a failed header check should not delete the tls evidence above
+                # a failed header request must not erase the completed tls handshake
                 try:
                     https_observation = get_https_observation(tls_socket, domain)
                     result["https_observation"] = https_observation
@@ -271,7 +270,7 @@ def run_tls_deployment_assessment(domain, settings, run_information):
         error_message = "The website took longer than 10 seconds to respond."
         add_error(result, "timeout_error", error_message)
         save_unknown_tls_version_checks(result, error_message)
-        return result  # baseline failed, cant fairly test anything else
+        return result
 
     except ssl.SSLError:
         result["connection_observation"]["status"] = "failed"
@@ -287,7 +286,7 @@ def run_tls_deployment_assessment(domain, settings, run_information):
         save_unknown_tls_version_checks(result, error_message)
         return result
 
-    # step 3: the two forced version checks, one connection each
+    # step 4: forced tls 1.2 and tls 1.3 checks
     tls_1_2_result = check_tls_version(
         domain, ip_address, settings, ssl.TLSVersion.TLSv1_2, "tls_1_2"
     )
@@ -298,15 +297,13 @@ def run_tls_deployment_assessment(domain, settings, run_information):
     save_tls_version_check(result, "tls_1_2_supported", "tls_1_2_error", tls_1_2_result)
     save_tls_version_check(result, "tls_1_3_supported", "tls_1_3_error", tls_1_3_result)
 
-    # step 4: now that we know the domain is reachable, run every client profile as its own fresh connection
-    # this lives in profile_checks.py, it returns the list that becomes client_profile_observations
+    # step 5: each client profile gets a fresh connection
     result["client_profile_observations"] = run_client_profile_checks(domain, ip_address, settings)
 
     return result
 
 
-# save the result dictionary as one json file, the raw result for this domain
-# it goes into run_folder, like data/raw_results/pilot_run_006/avg_com.json
+# save one raw json evidence file for the domain
 def export_raw_result(domain, result, run_folder):
     file_name = domain.replace(".", "_") + ".json"  # avg.com becomes avg_com.json
     file_path = os.path.join(run_folder, file_name)
@@ -317,25 +314,24 @@ def export_raw_result(domain, result, run_folder):
     return file_path
 
 
-# go through every domain one at a time, save its json, then wait before moving to the next one
+# save each domain immediately, then wait before the next one
 def run_pilot_scan(domains, settings, run_information, run_folder):
     for domain_number in range(len(domains)):
         domain = domains[domain_number]
         print("Assessing: {}".format(domain))
 
-        result = run_tls_deployment_assessment(domain, settings, run_information)  # all the checks for this one website
-        file_path = export_raw_result(domain, result, run_folder)  # save the json right away
+        result = run_tls_deployment_assessment(domain, settings, run_information)
+        file_path = export_raw_result(domain, result, run_folder)
         print("Saved raw result: {}".format(file_path))
 
         is_last_domain = domain_number == len(domains) - 1
 
-        if not is_last_domain:  # don't bother waiting after the very last domain
+        if not is_last_domain:
             print("Waiting {} seconds...".format(settings["wait_seconds"]))
-            time.sleep(settings["wait_seconds"])  # be polite, dont hammer websites back to back
+            time.sleep(settings["wait_seconds"])
 
 
-# only do a real scan if --run was actually typed, otherwise stay in safe dry-run mode
-# forgetting --run means no scan, which is the safe direction to fail
+# a real scan only starts when --run is explicit
 def should_run_scan():
     if "--run" in sys.argv:
         return True
@@ -343,13 +339,12 @@ def should_run_scan():
     return False
 
 
-# the main function, gets everything ready then picks dry-run or a real pilot scan
 def main():
     settings = configure_assessment()
     domains = define_selected_website_sample(settings["sample_file"], settings["pilot_limit"])
 
     if should_run_scan():
-        run_id = get_next_run_id(settings["raw_results_folder"])  # like pilot_run_012
+        run_id = get_next_run_id(settings["raw_results_folder"])
         scanner_started_at_utc = datetime.now(timezone.utc).isoformat()
         run_information = create_run_information(run_id, settings, scanner_started_at_utc)
         run_folder = create_run_folder(run_id, settings)
@@ -357,7 +352,7 @@ def main():
         print("Starting run: {}".format(run_id))
         run_pilot_scan(domains, settings, run_information, run_folder)
     else:
-        print_scan_plan(domains)  # rehearsal only, no internet
+        print_scan_plan(domains)
 
 
 if __name__ == "__main__":

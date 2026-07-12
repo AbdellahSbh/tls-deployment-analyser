@@ -1,6 +1,5 @@
-# this file is step 2 of my pipeline, it reads the raw json evidence of one run
-# and flattens it into csv tables i can open in excel / power bi
-# it makes two csvs: one row per domain (the baseline) and one row per domain+profile
+# step 2: flatten one run's raw json evidence into clean csv tables
+# output is one row per domain and one row per domain/profile
 # usage: python analyse_results.py pilot_run_001
 import csv
 import json
@@ -11,9 +10,10 @@ import sys
 RAW_RESULTS_FOLDER = "data/raw_results"  # where the pilot_run folders with the json files are
 PROCESSED_RESULTS_FOLDER = "data/processed_results"  # where my csv tables get written
 
-# columns for the old one-row-per-domain summary (the normal baseline connection)
+# one row per domain
 SUMMARY_COLUMNS = [
     "domain",
+    "result_schema_version",
     "status",
     "ip_address",
     "tls_1_2_supported",
@@ -23,15 +23,27 @@ SUMMARY_COLUMNS = [
     "negotiated_cipher_bits",
     "certificate_validated_by_default_context",
     "hostname_validated",
-    "hsts_present",
-    "redirect_observed",
-    "redirect_location",
+    "initial_https_status_code",
+    "initial_https_hsts_present",
+    "initial_https_hsts_header",
+    "initial_https_redirect_observed",
+    "initial_https_redirect_location",
+    "http_status_code",
+    "http_redirect_observed",
+    "http_redirect_location",
+    "http_redirects_to_https",
+    "redirect_hop_count",
+    "final_url",
+    "final_status_code",
+    "final_https_hsts_present",
+    "final_https_hsts_header",
+    "http_observation_error_type",
+    "http_observation_error_message",
     "error_type",
     "error_message",
 ]
 
-# columns for the new one-row-per-domain-per-profile summary
-# this is the main table for the negotiation analysis, offered vs negotiated side by side
+# one row per domain/profile, with offered and negotiated values side by side
 PROFILE_SUMMARY_COLUMNS = [
     "domain",
     "profile_name",
@@ -51,7 +63,7 @@ PROFILE_SUMMARY_COLUMNS = [
 ]
 
 
-# list every raw json file inside one run's folder, sorted so the order is always the same
+# sort the evidence files so repeated analysis keeps the same row order
 def get_json_file_names(folder_name):
     json_file_names = []
 
@@ -59,18 +71,18 @@ def get_json_file_names(folder_name):
         if file_name.endswith(".json"):  # only the evidence files, ignore anything else
             json_file_names.append(file_name)
 
-    json_file_names.sort()  # sorted so the csv rows come out in the same order every time
+    json_file_names.sort()
     return json_file_names
 
 
-# read the run id from the command line, like "python analyse_results.py pilot_run_001"
+# read a run id such as pilot_run_001
 def get_run_id():
-    if len(sys.argv) != 2:  # user forgot the run id or typed too much
+    if len(sys.argv) != 2:
         print("Use: python analyse_results.py pilot_run_001")
         return ""
 
     run_id = sys.argv[1]
-    run_number_text = run_id.replace("pilot_run_", "")  # keep just the number part to check it
+    run_number_text = run_id.replace("pilot_run_", "")
 
     if not run_id.startswith("pilot_run_") or not run_number_text.isdigit():
         print("Run ID must look like pilot_run_001.")
@@ -79,24 +91,20 @@ def get_run_id():
     return run_id
 
 
-# where the raw json files for this run live
 def get_run_folder(run_id):
     return os.path.join(RAW_RESULTS_FOLDER, run_id)
 
 
-# where the domain-level summary csv should be written
 def get_summary_file_path(run_id):
     file_name = "{}_summary.csv".format(run_id)
     return os.path.join(PROCESSED_RESULTS_FOLDER, file_name)
 
 
-# where the domain/profile summary csv should be written
 def get_profile_summary_file_path(run_id):
     file_name = "{}_profile_summary.csv".format(run_id)
     return os.path.join(PROCESSED_RESULTS_FOLDER, file_name)
 
 
-# load one raw json evidence file back into a python dictionary
 def read_raw_result(file_path):
     with open(file_path, "r", encoding="utf-8") as json_file:
         result = json.load(json_file)
@@ -104,8 +112,7 @@ def read_raw_result(file_path):
     return result
 
 
-# turn python's True/False/None into text so the csv is readable
-# null in the csv means "could not confirm", important that it doesnt look like false
+# null means "could not confirm", not false
 def make_csv_value(value):
     if value is True:
         return "true"
@@ -116,11 +123,10 @@ def make_csv_value(value):
     if value is None:
         return "null"
 
-    return value  # anything else (text, numbers) passes through untouched
+    return value
 
 
-# squash the errors list into two simple text columns instead of a nested list
-# csv cells cant hold lists, so i join everything with a | separator
+# flatten the nested error list into two csv columns
 def combine_errors(errors):
     error_types = []
     error_messages = []
@@ -132,18 +138,22 @@ def combine_errors(errors):
     return " | ".join(error_types), " | ".join(error_messages)
 
 
-# build one summary row for the domain's normal baseline connection
-# this row goes into the {run_id}_summary.csv file, one row per domain
+# build one domain-level summary row
 def create_summary_row(result):
-    # pull out each section of the json, .get with default so a missing section doesnt crash
+    # .get defaults keep older result schemas readable
     connection = result.get("connection_observation", {})
     tls = result.get("tls_observation", {})
     certificate = result.get("certificate_observation", {})
     https = result.get("https_observation", {})
+    http = result.get("http_observation", {})
+    run_information = result.get("run_information", {})
     error_type, error_message = combine_errors(result.get("errors", []))
 
     row = {
         "domain": result.get("domain", ""),
+        "result_schema_version": result.get(
+            "result_schema_version", run_information.get("result_schema_version", 1)
+        ),
         "status": connection.get("status", ""),
         "ip_address": connection.get("ip_address", ""),
         "tls_1_2_supported": make_csv_value(tls.get("tls_1_2_supported")),
@@ -155,9 +165,22 @@ def create_summary_row(result):
             certificate.get("certificate_validated_by_default_context")
         ),
         "hostname_validated": make_csv_value(certificate.get("hostname_validated")),
-        "hsts_present": make_csv_value(https.get("hsts_present")),
-        "redirect_observed": make_csv_value(https.get("redirect_observed")),
-        "redirect_location": https.get("redirect_location", ""),
+        "initial_https_status_code": make_csv_value(https.get("status_code")),
+        "initial_https_hsts_present": make_csv_value(https.get("hsts_present")),
+        "initial_https_hsts_header": https.get("hsts_header", ""),
+        "initial_https_redirect_observed": make_csv_value(https.get("redirect_observed")),
+        "initial_https_redirect_location": https.get("redirect_location", ""),
+        "http_status_code": make_csv_value(http.get("http_status_code")),
+        "http_redirect_observed": make_csv_value(http.get("http_redirect_observed")),
+        "http_redirect_location": http.get("http_redirect_location", ""),
+        "http_redirects_to_https": make_csv_value(http.get("http_redirects_to_https")),
+        "redirect_hop_count": make_csv_value(http.get("redirect_hop_count")),
+        "final_url": http.get("final_url", ""),
+        "final_status_code": make_csv_value(http.get("final_status_code")),
+        "final_https_hsts_present": make_csv_value(http.get("final_https_hsts_present")),
+        "final_https_hsts_header": http.get("final_https_hsts_header", ""),
+        "http_observation_error_type": http.get("error_type", ""),
+        "http_observation_error_message": http.get("error_message", ""),
         "error_type": error_type,
         "error_message": error_message,
     }
@@ -165,11 +188,10 @@ def create_summary_row(result):
     return row
 
 
-# turn one domain's client_profile_observations list into several csv rows, one per profile
-# these rows go into the {run_id}_profile_summary.csv file, one row per domain+profile combo
+# turn one domain's profile observations into one row per profile
 def create_profile_rows(result):
     domain = result.get("domain", "")
-    profile_observations = result.get("client_profile_observations", [])  # empty list for old runs or failed domains
+    profile_observations = result.get("client_profile_observations", [])
     rows = []
 
     for profile_observation in profile_observations:
@@ -192,19 +214,19 @@ def create_profile_rows(result):
             "error_type": profile_observation.get("error_type", ""),
             "error_message": profile_observation.get("error_message", ""),
         }
-        rows.append(row)  # one website can add several rows here, one per profile
+        rows.append(row)
 
     return rows
 
 
-# write any list of row dictionaries out to a csv file, columns decide the column order
+# write rows using a fixed column order
 def write_summary(rows, file_path, columns):
     folder_name = os.path.dirname(file_path)
-    os.makedirs(folder_name, exist_ok=True)  # create processed_results folder on first ever run
+    os.makedirs(folder_name, exist_ok=True)
 
     with open(file_path, "w", encoding="utf-8", newline="") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=columns)
-        writer.writeheader()  # first line = column names
+        writer.writeheader()
 
         for row in rows:
             writer.writerow(row)
@@ -213,12 +235,12 @@ def write_summary(rows, file_path, columns):
 def main():
     run_id = get_run_id()
 
-    if not run_id:  # bad or missing run id, message was already printed
+    if not run_id:
         return
 
     run_folder = get_run_folder(run_id)
 
-    if not os.path.isdir(run_folder):  # maybe a typo or the scan was never run
+    if not os.path.isdir(run_folder):
         print("Run folder was not found: {}".format(run_folder))
         return
 
@@ -226,21 +248,21 @@ def main():
     summary_rows = []
     profile_rows = []
 
-    # go through every json file and build both kinds of rows in one pass
+    # build both tables from the same raw evidence
     for file_name in json_file_names:
         file_path = os.path.join(run_folder, file_name)
         result = read_raw_result(file_path)
         summary_row = create_summary_row(result)
         summary_rows.append(summary_row)
-        profile_rows.extend(create_profile_rows(result))  # add this domain's profile rows to the big list
+        profile_rows.extend(create_profile_rows(result))
 
-    # write the old domain-level summary, same as before
+    # domain table
     summary_file_path = get_summary_file_path(run_id)
     write_summary(summary_rows, summary_file_path, SUMMARY_COLUMNS)
     print("Created summary for {} raw result files.".format(len(summary_rows)))
     print("Summary file: {}".format(summary_file_path))
 
-    # write the new domain/profile summary, one row per website+profile combo
+    # profile table
     profile_summary_file_path = get_profile_summary_file_path(run_id)
     write_summary(profile_rows, profile_summary_file_path, PROFILE_SUMMARY_COLUMNS)
     print("Created profile summary for {} domain/profile rows.".format(len(profile_rows)))
