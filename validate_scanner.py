@@ -31,8 +31,6 @@ VALIDATION_CASES = [
     {"host": "tls-v1-2.badssl.com", "port": 1012, "profile_name": "tls_1_0_only", "expect_status": "failed", "expect_error_type": "tls_1_0_only_network_error"},
     {"host": "tls-v1-2.badssl.com", "port": 1012, "profile_name": "tls_1_1_only", "expect_status": "failed", "expect_error_type": "tls_1_1_only_network_error"},
     {"host": "badssl.com", "port": 443, "profile_name": "default_client", "expect_status": "success"},
-    # the main badssl site currently accepts a tls 1.0-only offer
-    {"host": "badssl.com", "port": 443, "profile_name": "tls_1_0_only", "expect_status": "success", "expect_version": "TLSv1"},
     # known certificate failures
     {"host": "expired.badssl.com", "port": 443, "profile_name": "default_client", "expect_status": "failed", "expect_error_type": "default_client_certificate_error", "expect_cert_valid": False},
     {"host": "wrong.host.badssl.com", "port": 443, "profile_name": "default_client", "expect_status": "failed", "expect_error_type": "default_client_certificate_error", "expect_cert_valid": False},

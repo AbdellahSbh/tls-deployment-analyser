@@ -1,5 +1,6 @@
 # main scanner: read the sample, assess each domain and save one raw json file per domain
 # settings, profile checks and observation helpers stay in their own modules
+# usage: python tls_audit.py --run [--resume pilot_run_014]
 import csv
 import json
 import os
@@ -64,6 +65,56 @@ def create_run_folder(run_id, settings):
     os.makedirs(run_folder, exist_ok=True)
 
     return run_folder
+
+
+# read already saved domains so a long run can continue after an interruption
+def load_resume_state(run_folder):
+    completed_domains = set()
+    run_information = None
+
+    for file_name in os.listdir(run_folder):
+        if not file_name.endswith(".json"):
+            continue
+
+        file_path = os.path.join(run_folder, file_name)
+
+        try:
+            with open(file_path, "r", encoding="utf-8") as json_file:
+                result = json.load(json_file)
+
+        except (OSError, json.JSONDecodeError):
+            print("Ignoring incomplete result during resume: {}".format(file_path))
+            continue
+
+        domain = result.get("domain", "")
+        if domain:
+            completed_domains.add(domain)
+
+        if run_information is None and result.get("run_information"):
+            run_information = result["run_information"]
+
+    return completed_domains, run_information
+
+
+def resume_settings_match(run_information, settings):
+    if not run_information:
+        return True
+
+    same_sample = run_information.get("sample_file") == settings["sample_file"]
+    same_limit = run_information.get("pilot_limit") == settings["pilot_limit"]
+
+    return same_sample and same_limit
+
+
+def get_resume_run_id():
+    if "--resume" not in sys.argv:
+        return ""
+
+    resume_index = sys.argv.index("--resume")
+    if resume_index + 1 >= len(sys.argv):
+        raise ValueError("--resume needs a run id, for example pilot_run_014")
+
+    return sys.argv[resume_index + 1]
 
 
 # read the fixed sample up to the configured limit
@@ -276,8 +327,6 @@ def run_tls_deployment_assessment(domain, settings, run_information):
         result["connection_observation"]["status"] = "failed"
         error_message = "A secure TLS connection could not be completed."
         add_error(result, "tls_error", error_message)
-        save_unknown_tls_version_checks(result, error_message)
-        return result
 
     except OSError:
         result["connection_observation"]["status"] = "failed"
@@ -286,7 +335,7 @@ def run_tls_deployment_assessment(domain, settings, run_information):
         save_unknown_tls_version_checks(result, error_message)
         return result
 
-    # step 4: forced tls 1.2 and tls 1.3 checks
+    # keep testing because this server might accept only tls 1.0 or tls 1.1
     tls_1_2_result = check_tls_version(
         domain, ip_address, settings, ssl.TLSVersion.TLSv1_2, "tls_1_2"
     )
@@ -315,16 +364,28 @@ def export_raw_result(domain, result, run_folder):
 
 
 # save each domain immediately, then wait before the next one
-def run_pilot_scan(domains, settings, run_information, run_folder):
-    for domain_number in range(len(domains)):
-        domain = domains[domain_number]
-        print("Assessing: {}".format(domain))
+def run_pilot_scan(domains, settings, run_information, run_folder, completed_domains=None):
+    if completed_domains is None:
+        completed_domains = set()
+
+    selected_domains = set(domains)
+    completed_domains = completed_domains.intersection(selected_domains)
+    remaining_domains = [domain for domain in domains if domain not in completed_domains]
+
+    print("Progress: {} already saved, {} remaining.".format(
+        len(completed_domains), len(remaining_domains)
+    ))
+
+    for remaining_number in range(len(remaining_domains)):
+        domain = remaining_domains[remaining_number]
+        completed_count = len(completed_domains) + remaining_number + 1
+        print("Assessing {}/{}: {}".format(completed_count, len(domains), domain))
 
         result = run_tls_deployment_assessment(domain, settings, run_information)
         file_path = export_raw_result(domain, result, run_folder)
         print("Saved raw result: {}".format(file_path))
 
-        is_last_domain = domain_number == len(domains) - 1
+        is_last_domain = remaining_number == len(remaining_domains) - 1
 
         if not is_last_domain:
             print("Waiting {} seconds...".format(settings["wait_seconds"]))
@@ -344,13 +405,44 @@ def main():
     domains = define_selected_website_sample(settings["sample_file"], settings["pilot_limit"])
 
     if should_run_scan():
-        run_id = get_next_run_id(settings["raw_results_folder"])
-        scanner_started_at_utc = datetime.now(timezone.utc).isoformat()
-        run_information = create_run_information(run_id, settings, scanner_started_at_utc)
-        run_folder = create_run_folder(run_id, settings)
+        try:
+            resume_run_id = get_resume_run_id()
+        except ValueError as error:
+            print(error)
+            return
 
-        print("Starting run: {}".format(run_id))
-        run_pilot_scan(domains, settings, run_information, run_folder)
+        completed_domains = set()
+
+        if resume_run_id:
+            run_id = resume_run_id
+            run_folder = os.path.join(settings["raw_results_folder"], run_id)
+
+            if not os.path.isdir(run_folder):
+                print("Resume folder was not found: {}".format(run_folder))
+                return
+
+            completed_domains, run_information = load_resume_state(run_folder)
+
+            if not resume_settings_match(run_information, settings):
+                print("Resume stopped because the saved sample settings do not match the current settings.")
+                return
+
+            if run_information is None:
+                scanner_started_at_utc = datetime.now(timezone.utc).isoformat()
+                run_information = create_run_information(run_id, settings, scanner_started_at_utc)
+
+            print("Resuming run: {}".format(run_id))
+
+        else:
+            run_id = get_next_run_id(settings["raw_results_folder"])
+            scanner_started_at_utc = datetime.now(timezone.utc).isoformat()
+            run_information = create_run_information(run_id, settings, scanner_started_at_utc)
+            run_folder = create_run_folder(run_id, settings)
+            print("Starting run: {}".format(run_id))
+
+        run_pilot_scan(
+            domains, settings, run_information, run_folder, completed_domains=completed_domains
+        )
     else:
         print_scan_plan(domains)
 

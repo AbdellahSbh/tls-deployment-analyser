@@ -3,9 +3,9 @@
 import ssl
 
 
-SAMPLE_FILE = "data/samples/tranco-sample-200.csv"  # my 200-domain study sample from tranco
+SAMPLE_FILE = "data/samples/tranco-sample-10000.csv"  # final study sample, tranco ranks 1 to 10000
 RAW_RESULTS_FOLDER = "data/raw_results"  # every pilot_run_XXX folder gets created inside here
-MAXIMUM_DOMAINS = 200  # hard limit, matches the 200-domain study sample
+MAXIMUM_DOMAINS = 10000  # hard limit, matches the final study sample
 WAIT_SECONDS = 5  # small pause between websites so i dont hammer anyone
 RESULT_SCHEMA_VERSION = 2  # version 2 adds real http redirect + final hsts evidence
 HTTP_PORT = 80  # the normal unencrypted web port, used only to observe https upgrading

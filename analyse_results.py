@@ -126,6 +126,24 @@ def make_csv_value(value):
     return value
 
 
+# binary responses can put control characters in an error message
+def make_csv_safe(value):
+    if not isinstance(value, str):
+        return value
+
+    safe_characters = []
+
+    for character in value:
+        character_number = ord(character)
+
+        if character_number < 32 or 127 <= character_number <= 159:
+            safe_characters.append("\\x{:02x}".format(character_number))
+        else:
+            safe_characters.append(character)
+
+    return "".join(safe_characters)
+
+
 # flatten the nested error list into two csv columns
 def combine_errors(errors):
     error_types = []
@@ -229,7 +247,12 @@ def write_summary(rows, file_path, columns):
         writer.writeheader()
 
         for row in rows:
-            writer.writerow(row)
+            safe_row = {}
+
+            for column_name, value in row.items():
+                safe_row[column_name] = make_csv_safe(value)
+
+            writer.writerow(safe_row)
 
 
 def main():

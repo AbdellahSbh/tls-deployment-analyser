@@ -1,6 +1,7 @@
 # small tests for the pure functions, no network needed
 # these check the logic that turns evidence into labels, and a few helpers
 # run with: python -m pytest tests/  (from the project root)
+import json
 import os
 import socket
 import sys
@@ -25,6 +26,12 @@ def test_make_csv_value_turns_none_into_null():
     assert analyse_results.make_csv_value(True) == "true"
     assert analyse_results.make_csv_value(False) == "false"
     assert analyse_results.make_csv_value("TLSv1.2") == "TLSv1.2"
+
+
+# control characters from a binary server response must not break the csv reader
+def test_make_csv_safe_turns_control_characters_into_visible_text():
+    assert analyse_results.make_csv_safe("before\x00\x12after") == "before\\x00\\x12after"
+    assert analyse_results.make_csv_safe(200) == 200
 
 
 # the errors list should get squashed into two joined strings
@@ -455,6 +462,15 @@ def test_domain_legacy_status_marks_any_success_not_aligned():
     assert classify_results.classify_domain_legacy_tls(rows) == "not_aligned"
 
 
+# tls 1.1 acceptance also proves legacy support even when tls 1.0 is refused
+def test_domain_legacy_status_marks_tls_1_1_success_not_aligned():
+    rows = [
+        {"profile_name": "tls_1_0_only", "connection_status": "failed", "error_type": "tls_1_0_only_tls_error"},
+        {"profile_name": "tls_1_1_only", "connection_status": "success", "error_type": ""},
+    ]
+    assert classify_results.classify_domain_legacy_tls(rows) == "not_aligned"
+
+
 # both old versions must have a clear tls-layer refusal before the domain is aligned
 def test_domain_legacy_status_needs_both_tls_refusals_for_aligned():
     rows = [
@@ -546,6 +562,124 @@ def test_empty_result_has_schema_two_http_observation():
     assert result["result_schema_version"] == 2
     assert result["http_observation"]["http_redirects_to_https"] is None
     assert result["http_observation"]["final_https_hsts_present"] is None
+
+
+# a modern baseline failure must not hide a server that only accepts tls 1.0 or tls 1.1
+def test_baseline_tls_error_still_runs_legacy_profiles(monkeypatch):
+    settings = scan_settings.configure_assessment()
+    version_checks = []
+    profile_checks_called = []
+
+    class FakeTcpSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exception_type, exception_value, traceback):
+            return False
+
+    class FailingBaselineContext:
+        def wrap_socket(self, tcp_socket, server_hostname):
+            raise tls_audit.ssl.SSLError("modern baseline refused")
+
+    profile_observations = [
+        {"profile_name": "tls_1_1_only", "connection_status": "success"},
+        {"profile_name": "tls_1_0_only", "connection_status": "success"},
+    ]
+
+    def fake_version_check(domain, ip_address, settings, tls_version, version_name):
+        version_checks.append(version_name)
+        return {
+            "supported": None,
+            "error_type": "{}_tls_error".format(version_name),
+            "error_message": "version refused",
+        }
+
+    def fake_profile_checks(domain, ip_address, settings):
+        profile_checks_called.append(domain)
+        return profile_observations
+
+    monkeypatch.setattr(tls_audit, "resolve_endpoint", lambda domain, port: "192.0.2.1")
+    monkeypatch.setattr(
+        tls_audit,
+        "get_http_redirect_observation",
+        lambda domain, settings: observation_helpers.create_empty_http_observation(),
+    )
+    monkeypatch.setattr(tls_audit.socket, "create_connection", lambda *args, **kwargs: FakeTcpSocket())
+    monkeypatch.setattr(tls_audit.ssl, "create_default_context", lambda: FailingBaselineContext())
+    monkeypatch.setattr(tls_audit, "check_tls_version", fake_version_check)
+    monkeypatch.setattr(tls_audit, "run_client_profile_checks", fake_profile_checks)
+
+    result = tls_audit.run_tls_deployment_assessment("legacy.example", settings, {})
+
+    assert result["connection_observation"]["status"] == "failed"
+    assert version_checks == ["tls_1_2", "tls_1_3"]
+    assert profile_checks_called == ["legacy.example"]
+    assert result["client_profile_observations"] == profile_observations
+
+
+# --- tls_audit: long run resume ---
+
+# saved json files tell the scanner which domains are already finished
+def test_load_resume_state_reads_completed_domains(tmp_path):
+    run_information = {
+        "sample_file": "data/samples/tranco-sample-10000.csv",
+        "pilot_limit": 10000,
+    }
+
+    for domain in ("one.example", "two.example"):
+        file_path = os.path.join(str(tmp_path), domain + ".json")
+        with open(file_path, "w", encoding="utf-8") as json_file:
+            json.dump({"domain": domain, "run_information": run_information}, json_file)
+
+    with open(os.path.join(str(tmp_path), "unfinished.json"), "w", encoding="utf-8") as json_file:
+        json_file.write("{")
+
+    completed_domains, saved_run_information = tls_audit.load_resume_state(str(tmp_path))
+
+    assert completed_domains == {"one.example", "two.example"}
+    assert saved_run_information == run_information
+
+
+# dont mix results if the sample or domain limit changed between runs
+def test_resume_settings_must_match_saved_run():
+    settings = scan_settings.configure_assessment()
+    saved_run_information = {
+        "sample_file": settings["sample_file"],
+        "pilot_limit": settings["pilot_limit"],
+    }
+    assert tls_audit.resume_settings_match(saved_run_information, settings) is True
+
+    saved_run_information["pilot_limit"] = 200
+    assert tls_audit.resume_settings_match(saved_run_information, settings) is False
+
+
+# a resumed run scans only domains that do not already have a saved result
+def test_run_pilot_scan_skips_completed_domains(monkeypatch, tmp_path):
+    assessed_domains = []
+
+    def fake_assessment(domain, settings, run_information):
+        assessed_domains.append(domain)
+        return {"domain": domain}
+
+    monkeypatch.setattr(tls_audit, "run_tls_deployment_assessment", fake_assessment)
+    monkeypatch.setattr(
+        tls_audit,
+        "export_raw_result",
+        lambda domain, result, run_folder: os.path.join(run_folder, domain + ".json"),
+    )
+    monkeypatch.setattr(tls_audit.time, "sleep", lambda seconds: None)
+
+    settings = scan_settings.configure_assessment()
+    domains = ["one.example", "two.example", "three.example"]
+    tls_audit.run_pilot_scan(
+        domains,
+        settings,
+        {},
+        str(tmp_path),
+        completed_domains={"two.example"},
+    )
+
+    assert assessed_domains == ["one.example", "three.example"]
 
 
 # --- tls_audit: run id counting ---
