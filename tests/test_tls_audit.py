@@ -326,6 +326,239 @@ def test_read_true_false_null():
     assert classify_results.read_true_false_null("") is None  # anything weird = unknown
 
 
+def test_unknown_evidence_uses_stable_reason_categories():
+    assert classify_results.classify_unknown_evidence(
+        "domain_name_error", "Name or service not known"
+    ) == ("dns_error", "domain_name_resolution_failed")
+    assert classify_results.classify_unknown_evidence(
+        "tls_1_0_only_timeout", "connection took longer than 10 seconds"
+    ) == ("timeout", "connection_timed_out")
+    assert classify_results.classify_unknown_evidence(
+        "tls_1_1_only_network_error", "connection refused"
+    ) == ("network_error", "network_connection_failed")
+
+
+def test_certificate_error_is_not_aligned_and_keeps_error_detail():
+    row = classify_results.create_profile_classified_row({
+        "domain": "expired.example",
+        "profile_name": "default_client",
+        "connection_status": "failed",
+        "negotiated_tls_version": "",
+        "negotiated_cipher_name": "",
+        "certificate_validated_by_default_context": "false",
+        "hostname_validated": "null",
+        "error_type": "default_client_certificate_error",
+        "error_message": "certificate verify failed: certificate has expired",
+    })
+    assert row["profile_overall_status"] == "not_aligned"
+    assert row["unknown_reason"] == ""
+    assert row["unknown_detail"] == ""
+    assert row["certificate_status"] == "not_aligned"
+    assert row["certificate_finding"] == "expired_certificate"
+
+
+def test_failed_baseline_uses_successful_default_profile_evidence():
+    summary_row = {
+        "domain": "fallback.example",
+        "result_schema_version": "2",
+        "status": "failed",
+        "tls_1_2_supported": "null",
+        "tls_1_3_supported": "null",
+        "negotiated_cipher_name": "",
+        "certificate_validated_by_default_context": "null",
+        "hostname_validated": "null",
+        "final_https_hsts_present": "null",
+        "http_redirects_to_https": "null",
+        "error_type": "tls_error",
+        "error_message": "A secure TLS connection could not be completed.",
+    }
+    default_profile_row = {
+        "profile_name": "default_client",
+        "connection_status": "success",
+        "negotiated_tls_version": "TLSv1.3",
+        "negotiated_cipher_name": "TLS_AES_256_GCM_SHA384",
+        "certificate_validated_by_default_context": "true",
+        "hostname_validated": "true",
+        "error_type": "",
+        "error_message": "",
+    }
+    row = classify_results.create_classified_row(
+        summary_row,
+        default_profile_row=default_profile_row,
+        tls_1_3_offer_outcome="accepted",
+    )
+    assert row["baseline_overall_status"] == "unknown"
+    assert row["tls_version_status"] == "unknown"
+    assert row["cipher_status"] == "aligned"
+    assert row["certificate_status"] == "aligned"
+    assert row["certificate_finding"] == "valid"
+
+
+def test_certificate_failure_and_legacy_acceptance_stay_separate():
+    summary_row = {
+        "domain": "legacy-expired.example",
+        "result_schema_version": "2",
+        "status": "failed",
+        "tls_1_2_supported": "null",
+        "tls_1_3_supported": "null",
+        "negotiated_cipher_name": "",
+        "certificate_validated_by_default_context": "null",
+        "hostname_validated": "null",
+        "final_https_hsts_present": "null",
+        "http_redirects_to_https": "null",
+        "error_type": "tls_error",
+        "error_message": "A secure TLS connection could not be completed.",
+    }
+    default_profile_row = {
+        "profile_name": "default_client",
+        "connection_status": "failed",
+        "negotiated_tls_version": "",
+        "negotiated_cipher_name": "",
+        "certificate_validated_by_default_context": "false",
+        "hostname_validated": "null",
+        "error_type": "default_client_certificate_error",
+        "error_message": "certificate verify failed: certificate has expired",
+    }
+    row = classify_results.create_classified_row(
+        summary_row,
+        legacy_tls_status="not_aligned",
+        default_profile_row=default_profile_row,
+    )
+    assert row["baseline_overall_status"] == "not_aligned"
+    assert row["certificate_status"] == "not_aligned"
+    assert row["certificate_finding"] == "expired_certificate"
+    assert row["legacy_tls_status"] == "not_aligned"
+
+
+def test_redirect_certificate_error_is_not_used_for_original_hostname():
+    summary_row = {
+        "domain": "redirect-certificate.example",
+        "result_schema_version": "2",
+        "status": "failed",
+        "tls_1_2_supported": "null",
+        "tls_1_3_supported": "null",
+        "negotiated_cipher_name": "",
+        "certificate_validated_by_default_context": "null",
+        "hostname_validated": "null",
+        "final_https_hsts_present": "null",
+        "http_redirects_to_https": "null",
+        "error_type": "http_redirect_certificate_error | timeout_error",
+        "error_message": (
+            "certificate verify failed: hostname mismatch | "
+            "The website took longer than 10 seconds to respond."
+        ),
+    }
+    row = classify_results.create_classified_row(summary_row)
+    assert row["baseline_overall_status"] == "unknown"
+    assert row["baseline_unknown_reason"] == "timeout"
+    assert row["baseline_unknown_detail"] == "connection_timed_out"
+    assert row["certificate_status"] == "unknown"
+    assert row["certificate_finding"] == "not_observed"
+
+
+def test_baseline_unknown_reason_comes_from_the_unknown_tls_profile():
+    summary_row = {
+        "domain": "mixed-errors.example",
+        "result_schema_version": "2",
+        "status": "success",
+        "tls_1_2_supported": "true",
+        "tls_1_3_supported": "null",
+        "negotiated_cipher_name": "ECDHE-RSA-AES256-GCM-SHA384",
+        "certificate_validated_by_default_context": "true",
+        "hostname_validated": "true",
+        "final_https_hsts_present": "null",
+        "http_redirects_to_https": "true",
+        "error_type": "http_redirect_certificate_error | tls_1_3_network_error",
+        "error_message": (
+            "certificate verify failed: unable to get local issuer certificate | "
+            "tls_1_3 network connection could not be opened."
+        ),
+    }
+    profile_rows = [
+        {
+            "profile_name": "tls_1_2_only",
+            "connection_status": "success",
+            "error_type": "",
+            "error_message": "",
+        },
+        {
+            "profile_name": "tls_1_3_only",
+            "connection_status": "failed",
+            "error_type": "tls_1_3_only_network_error",
+            "error_message": "connection forcibly closed",
+        },
+    ]
+    row = classify_results.create_classified_row(
+        summary_row,
+        legacy_profile_rows=profile_rows,
+        tls_1_2_offer_outcome="accepted",
+        tls_1_3_offer_outcome="unknown",
+    )
+    assert row["baseline_overall_status"] == "unknown"
+    assert row["baseline_unknown_reason"] == "network_error"
+    assert row["baseline_unknown_detail"] == "network_connection_failed"
+
+
+def test_successful_unmapped_cipher_is_not_called_missing_data():
+    row = classify_results.create_profile_classified_row({
+        "domain": "cbc.example",
+        "profile_name": "default_client",
+        "connection_status": "success",
+        "negotiated_tls_version": "TLSv1.2",
+        "negotiated_cipher_name": "AES256-SHA",
+        "certificate_validated_by_default_context": "true",
+        "hostname_validated": "true",
+        "error_type": "",
+        "error_message": "",
+    })
+    assert row["profile_overall_status"] == "unknown"
+    assert row["unknown_reason"] == "unclassified_cipher"
+    assert row["unknown_detail"] == "AES256-SHA"
+
+
+def test_domain_unknown_reasons_keep_dns_separate_from_alignment():
+    summary_row = {
+        "domain": "missing.example",
+        "result_schema_version": "2",
+        "status": "failed",
+        "tls_1_2_supported": "null",
+        "tls_1_3_supported": "null",
+        "certificate_validated_by_default_context": "null",
+        "hostname_validated": "null",
+        "final_https_hsts_present": "null",
+        "http_redirects_to_https": "null",
+        "error_type": "domain_name_error",
+        "error_message": "Name or service not known",
+    }
+    row = classify_results.create_classified_row(summary_row)
+    assert row["baseline_overall_status"] == "unknown"
+    assert row["baseline_unknown_reason"] == "dns_error"
+    assert row["legacy_tls_status"] == "unknown"
+    assert row["legacy_unknown_reason"] == "dns_error"
+
+
+def test_hsts_unknown_explains_when_http_never_reached_https():
+    summary_row = {
+        "domain": "http-only.example",
+        "result_schema_version": "2",
+        "status": "success",
+        "tls_1_2_supported": "true",
+        "tls_1_3_supported": "true",
+        "negotiated_cipher_name": "TLS_AES_256_GCM_SHA384",
+        "certificate_validated_by_default_context": "true",
+        "hostname_validated": "true",
+        "final_https_hsts_present": "null",
+        "http_redirects_to_https": "false",
+        "final_url": "http://http-only.example/",
+        "error_type": "",
+        "error_message": "",
+    }
+    row = classify_results.create_classified_row(summary_row)
+    assert row["hsts_status"] == "unknown"
+    assert row["hsts_unknown_reason"] == "no_final_https_response"
+    assert row["hsts_unknown_detail"] == "final_url_was_not_https"
+
+
 # --- classify_results: cipher rule ---
 
 # famous broken ciphers must be flagged not_aligned
@@ -378,14 +611,103 @@ def test_create_cipher_offer_outcomes_by_domain():
 # --- classify_results: tls version rule ---
 
 def test_classify_tls_versions():
-    # both unknown -> unknown
-    assert classify_results.classify_tls_versions(None, None) == "unknown"
-    # 1.3 works -> aligned
+    expected_by_offer = {
+        ("accepted", "accepted"): "aligned",
+        ("accepted", "refused_at_tls_layer"): "partly_aligned",
+        ("accepted", "unknown"): "unknown",
+        ("refused_at_tls_layer", "accepted"): "partly_aligned",
+        ("refused_at_tls_layer", "refused_at_tls_layer"): "not_aligned",
+        ("refused_at_tls_layer", "unknown"): "unknown",
+        ("unknown", "accepted"): "unknown",
+        ("unknown", "refused_at_tls_layer"): "unknown",
+        ("unknown", "unknown"): "unknown",
+    }
+
+    for offers, expected in expected_by_offer.items():
+        assert classify_results.classify_tls_versions(
+            None, None, offers[0], offers[1]
+        ) == expected
+
+    # old schema booleans keep the same accepted/refused meaning
     assert classify_results.classify_tls_versions(True, True) == "aligned"
-    # only 1.2 works -> partly
     assert classify_results.classify_tls_versions(True, False) == "partly_aligned"
-    # neither works -> not aligned
     assert classify_results.classify_tls_versions(False, False) == "not_aligned"
+
+
+def test_domain_row_uses_modern_profile_refusal_as_version_evidence():
+    summary_row = {
+        "domain": "tls12-only.example",
+        "result_schema_version": "2",
+        "status": "success",
+        "tls_1_2_supported": "true",
+        "tls_1_3_supported": "null",
+        "negotiated_cipher_name": "ECDHE-RSA-AES256-GCM-SHA384",
+        "certificate_validated_by_default_context": "true",
+        "hostname_validated": "true",
+        "final_https_hsts_present": "false",
+        "final_https_hsts_header": "",
+        "http_redirects_to_https": "true",
+    }
+    row = classify_results.create_classified_row(
+        summary_row,
+        tls_1_2_offer_outcome="accepted",
+        tls_1_3_offer_outcome="refused_at_tls_layer",
+    )
+    assert row["tls_version_status"] == "partly_aligned"
+    assert row["baseline_overall_status"] == "partly_aligned"
+
+
+# --- classify_results: hsts header rule ---
+
+def test_hsts_needs_a_positive_max_age():
+    assert classify_results.classify_hsts(True, "max-age=31536000") == "aligned"
+    assert classify_results.classify_hsts(True, "max-age=0") == "partly_aligned"
+    assert classify_results.classify_hsts(True, "max-age=expireTime") == "partly_aligned"
+    assert classify_results.classify_hsts(False, "") == "partly_aligned"
+    assert classify_results.classify_hsts(None, "") == "unknown"
+
+
+def test_hsts_uses_the_first_repeated_header():
+    assert classify_results.classify_hsts(
+        True, "max-age=31536000; includeSubDomains, max-age=0"
+    ) == "aligned"
+    assert classify_results.classify_hsts(
+        True, "max-age=0, max-age=31536000; includeSubDomains"
+    ) == "partly_aligned"
+
+
+def test_hsts_finding_keeps_the_reason_for_excel():
+    assert classify_results.classify_hsts_finding(
+        True, "max-age=120"
+    ) == ("active", 120)
+    assert classify_results.classify_hsts_finding(
+        True, "max-age=0"
+    ) == ("disabled", 0)
+    assert classify_results.classify_hsts_finding(
+        True, "max-age-broken"
+    ) == ("invalid", None)
+
+
+def test_hsts_rejects_malformed_fields_that_contain_digits():
+    malformed_fields = [
+        'max-age="31536000',
+        "max-age=31536000 extra",
+        "max-age=31536000=broken",
+        "max-age=31536000; includeSubDomains=true",
+        "max-age=31536000; includeSubDomains; includeSubDomains",
+        "max-age=31536000; max-age=0",
+    ]
+
+    for header in malformed_fields:
+        assert classify_results.classify_hsts_finding(
+            True, header
+        ) == ("invalid", None)
+
+
+def test_hsts_accepts_valid_quoted_value_and_quoted_extension_comma():
+    assert classify_results.classify_hsts_finding(
+        True, 'max-age="31536000"; extension="one,two", max-age=0'
+    ) == ("active", 31536000)
 
 
 # --- classify_results: profile version rule (used for the downgrade check) ---

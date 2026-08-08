@@ -3,7 +3,20 @@ __pycache__/
 .venv/
 venv/
 
+# Local source data and scan evidence
 data/tranco/
 data/raw_results/
 data/processed_results/
+data/logs/
+data/quarantine/
+data/samples/tranco-practice-5.csv
+data/samples/tranco-sample-200.csv
+
+# Temporary dissertation work and generated outputs
+tmp/
+output/
+outputs/
+docs/
+*.drawio
+
 .pytest_cache/

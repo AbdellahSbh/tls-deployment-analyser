@@ -55,7 +55,7 @@ def run_client_profile_check(domain, ip_address, settings, profile_definition):
     observation["selected_ip_address"] = ip_address
     profile_name = profile_definition["profile_name"]
 
-    # a local openssl failure happens before network contact and must not be blamed on the server
+    # a a local openssl failure happens before network contact and must not be blamed on the server
     try:
         ssl_context = build_profile_ssl_context(profile_definition)
 
