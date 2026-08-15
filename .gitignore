@@ -12,7 +12,6 @@ data/quarantine/
 data/samples/tranco-practice-5.csv
 data/samples/tranco-sample-200.csv
 
-# Temporary dissertation work and generated outputs
 tmp/
 output/
 outputs/
